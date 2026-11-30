@@ -1,0 +1,14 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+const root=path.dirname(fileURLToPath(import.meta.url));
+const water=JSON.parse(await fs.readFile(path.join(root,'../payment-data.json'),'utf8'));
+const sewer=JSON.parse(await fs.readFile(path.join(root,'../../Sewer Bill/sewer-payment-data.json'),'utf8'));
+const utilities=[['Water',water],['Sewer',sewer]];
+const bills=utilities.flatMap(([utility,data])=>(data.currentBills||[]).map(b=>({...b,utility,account:String(b.account).padStart(10,'0')})));
+const payments=utilities.flatMap(([utility,data])=>data.payments.map(p=>({...p,utility,account:String(p.account).padStart(10,'0')})));
+const payload={waterUpdated:water.updatedAt,sewerUpdated:sewer.updatedAt,bills,payments};
+await fs.mkdir(path.join(root,'dist'),{recursive:true});
+const template=await fs.readFile(path.join(root,'template.html'),'utf8');
+await fs.writeFile(path.join(root,'dist/index.html'),template.replace('/*__PAYMENT_DATA__*/',JSON.stringify(payload).replaceAll('<','\\u003c')));
+console.log(`Dashboard built: ${new Set(bills.map(b=>b.address)).size} properties, ${payments.length} payment records; ${bills.filter(b=>b.currentBalance==null).length} unavailable balances.`);

@@ -1,6 +1,6 @@
 # Secrets and browser sessions
 .env
-.browser-profile/
+.browser-profile*/
 
 # Installed dependencies
 node_modules/
@@ -15,3 +15,25 @@ test-results/
 # Local OS/editor noise
 .DS_Store
 Thumbs.db
+
+# Archived files from cleanups (kept locally only)
+_archive/
+
+# Private payment data and generated reports (repo is public)
+*.xlsx
+*.csv
+payment-data.json
+sewer-payment-data.json
+outputs/
+water-usage-report.html
+**/payment-dashboard/dist/
+.water-usage-alert-state.json
+tmp/
+.tmp-*/
+
+# Local list of utility account numbers (private)
+utility-accounts.json
+
+# Local-only tracker files that embed payment history
+Water Bill/artifact_work/build_payment_workbook.mjs
+Water Bill/artifact_work/water-report/

@@ -57,11 +57,27 @@ function requireEnv(name) {
   return value;
 }
 
-function securityAnswerFor(questionText) {
+function credentialSets() {
+  const credentials = [];
+  for (let index = 1; index <= 20; index += 1) {
+    const suffix = index === 1 ? '' : `_${index}`;
+    const username = process.env[`NEORSD_USERNAME${suffix}`];
+    const password = process.env[`NEORSD_PASSWORD${suffix}`];
+    if (!username && !password) continue;
+    if (!username || !password) {
+      throw new Error(`NEORSD_USERNAME${suffix} and NEORSD_PASSWORD${suffix} must both be set.`);
+    }
+    credentials.push({ username, password, suffix, index });
+  }
+  if (credentials.length === 0) requireEnv('NEORSD_USERNAME');
+  return credentials;
+}
+
+function securityAnswerFor(questionText, suffix = '') {
   const normalized = questionText.toLowerCase();
-  if (normalized.includes('favorite movie')) return requireEnv('NEORSD_SECURITY_MOVIE');
-  if (normalized.includes('favorite food')) return requireEnv('NEORSD_SECURITY_FOOD');
-  const fallback = process.env.NEORSD_SECURITY_ANSWER;
+  if (normalized.includes('favorite movie')) return process.env[`NEORSD_SECURITY_MOVIE${suffix}`] || requireEnv('NEORSD_SECURITY_MOVIE');
+  if (normalized.includes('favorite food')) return process.env[`NEORSD_SECURITY_FOOD${suffix}`] || requireEnv('NEORSD_SECURITY_FOOD');
+  const fallback = process.env[`NEORSD_SECURITY_ANSWER${suffix}`] || process.env.NEORSD_SECURITY_ANSWER;
   if (fallback) return fallback;
   throw new Error(`No configured answer for security question: ${questionText}`);
 }
@@ -90,7 +106,7 @@ function safePart(value) {
 }
 
 function parseBillLink(text, id) {
-  const match = text.match(/([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})\s*Bill\s*(\d+)\s*(\$[\d,.]+)/);
+  const match = text.match(/([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})\s*Bill\s*(\d+)\s*(\$[\d,.]+|\(\$[\d,.]+\))/);
   if (!match) return null;
   return {
     id,
@@ -103,10 +119,10 @@ function parseBillLink(text, id) {
   };
 }
 
-async function loginToNeorsd(page, username, password, args) {
+async function loginToNeorsd(page, credential, args) {
   await page.goto(LOGIN_URL, { waitUntil: 'domcontentloaded' });
-  await page.getByLabel('Username:').fill(username);
-  await page.getByLabel('Password:').fill(password);
+  await page.getByLabel('Username:').fill(credential.username);
+  await page.getByLabel('Password:').fill(credential.password);
   await Promise.all([
     page.waitForURL('**/Secure/**', { timeout: 45000 }),
     page.getByRole('button', { name: 'Sign In' }).click()
@@ -124,10 +140,13 @@ async function loginToNeorsd(page, username, password, args) {
     const bodyText = await page.locator('body').innerText();
     const questionMatch = bodyText.match(/Secret Question:\s*([^\n\r]+)/);
     const question = questionMatch?.[1]?.trim() || bodyText;
-    const answer = securityAnswerFor(question);
+    const answer = securityAnswerFor(question, credential.suffix);
     await page.getByLabel('Answer:').fill(answer);
     await page.getByLabel('Do not ask me security questions at this browser').check();
-    await page.getByRole('button', { name: 'Submit' }).click();
+    await Promise.all([
+      page.waitForURL('**/Secure/Home.aspx', { timeout: 45000 }),
+      page.getByRole('button', { name: 'Submit' }).click()
+    ]);
     await page.waitForLoadState('domcontentloaded');
   }
 
@@ -144,7 +163,7 @@ async function currentBillLinks(page) {
       id: link.id,
       text: (link.textContent || '').replace(/\s+/g, ' ').trim()
     }))
-    .filter((link) => link.id && /Bill\s*\d+\s*\$/.test(link.text)));
+    .filter((link) => link.id && /Bill\s*\d+\s*\(?\$/.test(link.text)));
 }
 
 async function accountAddressMap(page) {
@@ -224,53 +243,46 @@ async function downloadBill(page, bill, outputRoot, folderMonth = bill.month) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const username = requireEnv('NEORSD_USERNAME');
-  const password = requireEnv('NEORSD_PASSWORD');
+  const credentials = credentialSets();
+  const downloaded = new Set();
+  let foundCount = 0;
 
-  const profileDir = path.resolve('.browser-profile');
-  const context = await chromium.launchPersistentContext(profileDir, {
-    acceptDownloads: true,
-    headless: args.headless
-  });
-  const page = await context.newPage();
+  for (const credential of credentials) {
+    const profileDir = path.resolve(credential.index === 1 ? '.browser-profile' : `.browser-profile-${credential.index}`);
+    const context = await chromium.launchPersistentContext(profileDir, { acceptDownloads: true, headless: args.headless });
+    const page = context.pages()[0] || await context.newPage();
+    try {
+      await loginToNeorsd(page, credential, args);
+      const addresses = await accountAddressMap(page);
+      const rawLinks = await currentBillLinks(page);
+      const parsedBills = rawLinks
+        .map((link) => parseBillLink(link.text, link.id))
+        .filter(Boolean)
+        .map((bill) => ({ ...bill, address: addresses.get(bill.account) }));
+      const bills = selectBillsForRun(parsedBills, addresses, args);
+      foundCount += bills.length;
 
-  try {
-    await loginToNeorsd(page, username, password, args);
-
-    const addresses = await accountAddressMap(page);
-    const rawLinks = await currentBillLinks(page);
-    const parsedBills = rawLinks
-      .map((link) => parseBillLink(link.text, link.id))
-      .filter(Boolean)
-      .map((bill) => ({
-        ...bill,
-        address: addresses.get(bill.account)
-      }));
-    const bills = selectBillsForRun(parsedBills, addresses, args);
-
-    if (bills.length === 0) {
-      if (args.debug) {
-        console.log('Debug bill-ish links:');
+      if (bills.length === 0 && args.debug) {
+        console.log(`Debug bill-ish links for login ${credential.index}:`);
         for (const link of rawLinks) console.log(JSON.stringify(link));
         console.log('Page URL:', page.url());
         console.log((await page.locator('body').innerText()).slice(0, 4000));
       }
-      console.log(args.all ? 'No bill links found.' : `No bill links found for ${args.month}.`);
-      return;
-    }
-    if (!args.all && bills.length !== 5) {
-      throw new Error(`Expected 5 property bills but found ${bills.length}.`);
-    }
 
-    console.log(`Found ${bills.length} bill(s) to download.`);
-    for (const bill of bills) {
-      const filePath = await downloadBill(page, bill, args.outputDir, args.all ? bill.month : args.month);
-      const fallbackText = bill.fallbackForMonth ? ` (fallback for ${bill.fallbackForMonth})` : '';
-      console.log(`Downloaded ${bill.account} ${bill.dateText}${fallbackText}: ${filePath}`);
+      console.log(`Login ${credential.index}: found ${bills.length} bill(s).`);
+      for (const bill of bills) {
+        const key = `${bill.account}|${bill.dateText}`;
+        if (downloaded.has(key)) continue;
+        const filePath = await downloadBill(page, bill, args.outputDir, args.all ? bill.month : args.month);
+        downloaded.add(key);
+        const fallbackText = bill.fallbackForMonth ? ` (fallback for ${bill.fallbackForMonth})` : '';
+        console.log(`Downloaded ${bill.account} ${bill.dateText}${fallbackText}: ${filePath}`);
+      }
+    } finally {
+      await context.close();
     }
-  } finally {
-    await context.close();
   }
+  if (foundCount === 0) console.log(args.all ? 'No bill links found.' : `No bill links found for ${args.month}.`);
 }
 
 main().catch((error) => {

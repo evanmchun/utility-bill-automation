@@ -4,15 +4,60 @@ import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 
+const waterPaymentUrl = 'https://clevelandwater51.ez-pay.io/validate.aspx?BillerID=otbEj1182A';
+const sewerPaymentUrl = 'https://neorsd.ez-pay.io/Validate.aspx?BillerID=VXyerVgnqX';
+
+// Account numbers are private and never stored in code. They come from:
+//   1. utility-accounts.json (optional local backup, ignored by Git; see utility-accounts.example.json)
+//   2. the tracker data files below, which override the backup when present.
+async function readJsonIfExists(filePath) {
+  try {
+    return JSON.parse(await fs.readFile(filePath, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function loadUtilityAccounts(root) {
+  const merged = {};
+  const backup = await readJsonIfExists(path.join(root, 'utility-accounts.json'));
+  for (const [address, accounts] of Object.entries(backup || {})) {
+    merged[address] = {};
+    for (const utility of ['water', 'sewer']) {
+      if (accounts?.[utility]) merged[address][utility] = String(accounts[utility]).padStart(10, '0');
+    }
+  }
+  const sources = [
+    [path.join(root, 'Water Bill', 'payment-data.json'), 'water', 'accounts'],
+    [path.join(root, 'Sewer Bill', 'sewer-payment-data.json'), 'sewer', 'currentBills']
+  ];
+  for (const [filePath, utility, field] of sources) {
+    const data = await readJsonIfExists(filePath);
+    for (const item of Array.isArray(data?.[field]) ? data[field] : []) {
+      if (!item.address || !item.account) continue;
+      merged[item.address] ||= {};
+      merged[item.address][utility] = String(item.account).padStart(10, '0');
+    }
+  }
+  return merged;
+}
+
 function parseArgs(argv) {
+  const now = new Date();
   const args = {
-    month: new Date().toISOString().slice(0, 7)
+    month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
+    dryRun: false,
+    property: null
   };
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--month') args.month = argv[++i];
     else if (arg.startsWith('--month=')) args.month = arg.slice('--month='.length);
+    else if (arg === '--dry-run') args.dryRun = true;
+    else if (arg === '--property') args.property = argv[++i];
+    else if (arg.startsWith('--property=')) args.property = arg.slice('--property='.length);
   }
 
   if (!/^\d{4}-\d{2}$/.test(args.month)) {
@@ -32,6 +77,15 @@ function gmailAppPassword() {
   return requireEnv('GMAIL_APP_PASSWORD').replace(/\s+/g, '');
 }
 
+function escapeHtml(value) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
 async function withTimeout(label, promise, timeoutMs = 60000) {
   let timeout;
   try {
@@ -46,26 +100,63 @@ async function withTimeout(label, promise, timeoutMs = 60000) {
   }
 }
 
-async function pdfAttachments(folder, utilityLabel) {
+async function pdfBills(folder, utilityLabel) {
   const entries = await fs.readdir(folder, { withFileTypes: true }).catch((error) => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
 
-  return entries
+  const bills = entries
     .filter((entry) =>
       entry.isFile() &&
       entry.name.toLowerCase().endsWith('.pdf') &&
       entry.name.includes(` - ${utilityLabel} - `)
     )
-    .map((entry) => ({
-      filename: entry.name,
-      path: path.join(folder, entry.name)
-    }))
-    .sort((a, b) => a.filename.localeCompare(b.filename));
+    .map((entry) => {
+      const utilityMarker = ` - ${utilityLabel} - `;
+      const utilityMarkerIndex = entry.name.indexOf(utilityMarker);
+      const firstSeparatorIndex = entry.name.indexOf(' - ');
+      const propertyStartIndex = firstSeparatorIndex + 3;
+      const property = entry.name.slice(propertyStartIndex, utilityMarkerIndex).trim();
+      const amount = entry.name.slice(utilityMarkerIndex + utilityMarker.length, -4).trim();
+      const timestamp = Date.parse(entry.name.slice(0, firstSeparatorIndex));
+
+      if (firstSeparatorIndex < 0 || !property || !/^(\$[\d,]+\.\d{2}|\(\$[\d,]+\.\d{2}\))$/.test(amount) || !Number.isFinite(timestamp)) {
+        throw new Error(`Could not determine the property from ${entry.name}.`);
+      }
+
+      return {
+        attachment: {
+          filename: entry.name,
+          path: path.join(folder, entry.name)
+        },
+        amount,
+        property,
+        timestamp
+      };
+    })
+    .sort((a, b) => a.property.localeCompare(b.property) || b.timestamp - a.timestamp);
+
+  const latestBillByProperty = new Map();
+  const ignoredBills = [];
+
+  for (const bill of bills) {
+    const selectedBill = latestBillByProperty.get(bill.property);
+    if (!selectedBill) {
+      latestBillByProperty.set(bill.property, bill);
+    } else {
+      ignoredBills.push(bill);
+    }
+  }
+
+  for (const bill of ignoredBills) {
+    console.log(`Ignoring older ${utilityLabel} PDF for ${bill.property}: ${bill.attachment.filename}`);
+  }
+
+  return [...latestBillByProperty.values()];
 }
 
-async function buildMessage({ from, to, subject, text, attachments }) {
+async function buildMessage({ from, to, subject, text, html, attachments }) {
   const transport = nodemailer.createTransport({
     buffer: true,
     newline: 'unix',
@@ -75,6 +166,7 @@ async function buildMessage({ from, to, subject, text, attachments }) {
   const info = await transport.sendMail({
     attachments,
     from,
+    html,
     subject,
     text,
     to
@@ -88,8 +180,8 @@ async function appendDraft(client, rawMessage) {
 }
 
 async function createDraft(client, options) {
-  if (options.attachments.length !== 5) {
-    throw new Error(`${options.subject}: expected 5 PDFs, found ${options.attachments.length}.`);
+  if (options.attachments.length !== 2) {
+    throw new Error(`${options.subject}: expected 2 PDFs, found ${options.attachments.length}.`);
   }
 
   const rawMessage = await buildMessage(options);
@@ -104,42 +196,83 @@ async function main() {
   const recipient = requireEnv('UTILITY_BILLS_RECIPIENT');
 
   const root = process.cwd();
-  const jobs = [
-    {
-      bodyName: 'water',
-      body: [
-        'Hi Crystal,',
-        '',
-        'Attached are the current water bills. Below is the link to the payment page.',
-        '',
-        'https://clevelandwater51.ez-pay.io/validate.aspx?BillerID=otbEj1182A',
-        '',
-        'Thanks,',
-        '',
-        'Jay'
-      ].join('\n'),
-      folder: path.join(root, 'Water Bill', args.month),
-      subject: `Water Bills - ${args.month}`,
-      utilityLabel: 'Water'
-    },
-    {
-      bodyName: 'sewer',
-      body: [
-        'Hi Crystal,',
-        '',
-        'Attached are the current sewer bills. Below is the link to the payment page.',
-        '',
-        'https://neorsd.ez-pay.io/Validate.aspx?BillerID=VXyerVgnqX',
-        '',
-        'Thanks,',
-        '',
-        'Jay'
-      ].join('\n'),
-      folder: path.join(root, 'Sewer Bill', args.month),
-      subject: `Sewer Bills - ${args.month}`,
-      utilityLabel: 'Sewer'
+  const accountsByProperty = await loadUtilityAccounts(root);
+  const waterBills = await pdfBills(path.join(root, 'Water Bill', args.month), 'Water');
+  const sewerBills = await pdfBills(path.join(root, 'Sewer Bill', args.month), 'Sewer');
+
+  if (waterBills.length === 0 || sewerBills.length === 0) {
+    throw new Error(
+      `${args.month}: found ${waterBills.length} water and ${sewerBills.length} sewer PDFs; at least one of each is required.`
+    );
+  }
+
+  const waterByProperty = new Map(waterBills.map((bill) => [bill.property, bill]));
+  const sewerByProperty = new Map(sewerBills.map((bill) => [bill.property, bill]));
+  const allProperties = [...new Set([...waterByProperty.keys(), ...sewerByProperty.keys()])]
+    .filter((property) => !args.property || property.toLowerCase() === args.property.toLowerCase())
+    .sort();
+  if (args.property && allProperties.length === 0) {
+    throw new Error(`No downloaded bills were found for ${args.property} in ${args.month}.`);
+  }
+  const unmatchedProperties = allProperties.filter(
+    (property) => !waterByProperty.has(property) || !sewerByProperty.has(property)
+  );
+
+  if (unmatchedProperties.length) {
+    throw new Error(`Missing a water or sewer PDF for: ${unmatchedProperties.join(', ')}.`);
+  }
+
+  const jobs = allProperties.map((property) => {
+    const accounts = accountsByProperty[property];
+    const waterBill = waterByProperty.get(property);
+    const sewerBill = sewerByProperty.get(property);
+    if (!accounts?.water || !accounts?.sewer) {
+      throw new Error(
+        `Missing water or sewer account number for ${property}. Run the payment tracker updaters, ` +
+          'or add it to utility-accounts.json (see utility-accounts.example.json).'
+      );
     }
-  ];
+
+    return {
+      attachments: [waterBill.attachment, sewerBill.attachment],
+      html: [
+        '<p>Hi Crystal,</p>',
+        `<p>Attached are the current water and sewer bills for ${escapeHtml(property)}. Below are the links to the payment pages.</p>`,
+        `<p>Water: <strong>${escapeHtml(waterBill.amount)}</strong><br>`,
+        `Account #: ${escapeHtml(accounts.water)}<br>`,
+        `<a href="${waterPaymentUrl}">${waterPaymentUrl}</a></p>`,
+        `<p>Sewer: <strong>${escapeHtml(sewerBill.amount)}</strong><br>`,
+        `Account #: ${escapeHtml(accounts.sewer)}<br>`,
+        `<a href="${sewerPaymentUrl}">${sewerPaymentUrl}</a></p>`,
+        '<p>Thanks,<br><br>Jay</p>'
+      ].join(''),
+      text: [
+        'Hi Crystal,',
+        '',
+        `Attached are the current water and sewer bills for ${property}. Below are the links to the payment pages.`,
+        '',
+        `Water: ${waterBill.amount}`,
+        `Account #: ${accounts.water}`,
+        waterPaymentUrl,
+        '',
+        `Sewer: ${sewerBill.amount}`,
+        `Account #: ${accounts.sewer}`,
+        sewerPaymentUrl,
+        '',
+        'Thanks,',
+        '',
+        'Jay'
+      ].join('\n'),
+      property,
+      subject: `Water/Sewer - ${property} - ${args.month}`
+    };
+  });
+
+  if (args.dryRun) {
+    for (const job of jobs) console.log(`Ready: ${job.subject} (${job.attachments.length} attachments)`);
+    console.log(`Dry run complete: ${jobs.length} Gmail drafts are ready; nothing was created or sent.`);
+    return;
+  }
 
   const client = new ImapFlow({
     auth: {
@@ -159,13 +292,13 @@ async function main() {
   console.log('Connected. Creating drafts...');
   try {
     for (const job of jobs) {
-      const attachments = await pdfAttachments(job.folder, job.utilityLabel);
-      console.log(`${job.subject}: found ${attachments.length} attachment(s).`);
+      console.log(`${job.subject}: found ${job.attachments.length} attachment(s).`);
       await createDraft(client, {
-        attachments,
+        attachments: job.attachments,
         from: gmailAddress,
+        html: job.html,
         subject: job.subject,
-        text: job.body || `Attached are the ${job.bodyName} bills for ${args.month}.`,
+        text: job.text,
         to: recipient
       });
     }

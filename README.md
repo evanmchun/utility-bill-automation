@@ -37,7 +37,8 @@ cd "C:\Users\Jay Chun\Documents\MEL Heritage Properties\Real Estate\Automation"
 
 ## Create Gmail Drafts
 
-Create one Gmail draft with water PDFs and one Gmail draft with sewer PDFs.
+Create one Gmail draft per property. Each draft includes that property's water PDF and sewer PDF.
+The property list and account numbers are loaded from the latest water and sewer tracker data, so additional portal logins are included automatically.
 
 First create `.env` from `.env.example`, then add your Gmail app password.
 
@@ -50,7 +51,19 @@ npm install
 Then run:
 
 ```powershell
-npm run drafts -- --month 2026-05
+node .\create-gmail-drafts.mjs --month=2026-05
+```
+
+Validate the drafts without creating or sending anything:
+
+```powershell
+node .\create-gmail-drafts.mjs --month=2026-05 --dry-run
+```
+
+Create a draft for just one property:
+
+```powershell
+node .\create-gmail-drafts.mjs --month=2026-05 --property="18208 EDINBORO AVE"
 ```
 
 Or double-click:

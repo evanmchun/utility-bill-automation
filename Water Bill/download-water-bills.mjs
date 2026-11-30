@@ -51,6 +51,24 @@ function requireEnv(name) {
   return value;
 }
 
+function credentialSets() {
+  const credentials = [];
+  for (let index = 1; index <= 20; index += 1) {
+    const suffix = index === 1 ? '' : `_${index}`;
+    const username = process.env[`CLEVELANDWATER_USERNAME${suffix}`];
+    const password = process.env[`CLEVELANDWATER_PASSWORD${suffix}`];
+    if (!username && !password) continue;
+    if (!username || !password) {
+      throw new Error(`CLEVELANDWATER_USERNAME${suffix} and CLEVELANDWATER_PASSWORD${suffix} must both be set.`);
+    }
+    credentials.push({ username, password, label: `login ${index}` });
+  }
+  if (credentials.length === 0) {
+    requireEnv('CLEVELANDWATER_USERNAME');
+  }
+  return credentials;
+}
+
 function billMonth(dateText) {
   const match = dateText.match(/^([A-Z][a-z]{2})\s+(\d{1,2}),\s+(\d{4})$/);
   if (!match || !MONTHS[match[1]]) {
@@ -75,7 +93,7 @@ function safePart(value) {
 }
 
 function parseBillLink(text, id) {
-  const match = text.match(/([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})\s*Bill\s*(\d{10})\s*(\$[\d,.]+)/);
+  const match = text.match(/([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})\s*Bill\s*(\d{10})\s*(\$[\d,.]+|\(\$[\d,.]+\))/);
   if (!match) return null;
   return {
     id,
@@ -111,7 +129,7 @@ async function currentBillLinks(page) {
       id: link.id,
       text: (link.textContent || '').replace(/\s+/g, ' ').trim()
     }))
-    .filter((link) => link.id && /Bill\s*\d{10}\s*\$/.test(link.text)));
+    .filter((link) => link.id && /Bill\s*\d{10}\s*\(?\$/.test(link.text)));
 }
 
 async function accountAddressMap(page) {
@@ -191,50 +209,53 @@ async function downloadBill(page, bill, outputRoot, folderMonth = bill.month) {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const username = requireEnv('CLEVELANDWATER_USERNAME');
-  const password = requireEnv('CLEVELANDWATER_PASSWORD');
+  const credentials = credentialSets();
 
   const browser = await chromium.launch({ headless: args.headless });
-  const context = await browser.newContext({ acceptDownloads: true });
-  const page = await context.newPage();
+  const downloaded = new Set();
+  let foundCount = 0;
 
   try {
-    await loginToClevelandWater(page, username, password);
-    await openKubra(page);
+    for (const credential of credentials) {
+      const context = await browser.newContext({ acceptDownloads: true });
+      const page = await context.newPage();
+      try {
+        await loginToClevelandWater(page, credential.username, credential.password);
+        await openKubra(page);
 
-    const addresses = await accountAddressMap(page);
-    const rawLinks = await currentBillLinks(page);
-    const parsedBills = rawLinks
-      .map((link) => parseBillLink(link.text, link.id))
-      .filter(Boolean)
-      .map((bill) => ({
-        ...bill,
-        address: addresses.get(bill.account)
-      }));
-    const bills = selectBillsForRun(parsedBills, addresses, args);
+        const addresses = await accountAddressMap(page);
+        const rawLinks = await currentBillLinks(page);
+        const parsedBills = rawLinks
+          .map((link) => parseBillLink(link.text, link.id))
+          .filter(Boolean)
+          .map((bill) => ({ ...bill, address: addresses.get(bill.account) }));
+        const bills = selectBillsForRun(parsedBills, addresses, args);
+        foundCount += bills.length;
 
-    if (bills.length === 0) {
-      if (args.debug) {
-        console.log('Debug bill-ish links:');
-        for (const link of rawLinks) console.log(JSON.stringify(link));
-        console.log('Page URL:', page.url());
-        console.log((await page.locator('body').innerText()).slice(0, 4000));
+        if (bills.length === 0 && args.debug) {
+          console.log(`Debug bill-ish links for ${credential.label}:`);
+          for (const link of rawLinks) console.log(JSON.stringify(link));
+          console.log('Page URL:', page.url());
+          console.log((await page.locator('body').innerText()).slice(0, 4000));
+        }
+
+        console.log(`${credential.label}: found ${bills.length} bill(s).`);
+        for (const bill of bills) {
+          const key = `${bill.account}|${bill.dateText}`;
+          if (downloaded.has(key)) continue;
+          const filePath = await downloadBill(page, bill, args.outputDir, args.all ? bill.month : args.month);
+          downloaded.add(key);
+          const fallbackText = bill.fallbackForMonth ? ` (fallback for ${bill.fallbackForMonth})` : '';
+          console.log(`Downloaded ${bill.account} ${bill.dateText}${fallbackText}: ${filePath}`);
+        }
+      } finally {
+        await context.close();
       }
+    }
+    if (foundCount === 0) {
       console.log(args.all ? 'No bill links found.' : `No bill links found for ${args.month}.`);
-      return;
-    }
-    if (!args.all && bills.length !== 5) {
-      throw new Error(`Expected 5 property bills but found ${bills.length}.`);
-    }
-
-    console.log(`Found ${bills.length} bill(s) to download.`);
-    for (const bill of bills) {
-      const filePath = await downloadBill(page, bill, args.outputDir, args.all ? bill.month : args.month);
-      const fallbackText = bill.fallbackForMonth ? ` (fallback for ${bill.fallbackForMonth})` : '';
-      console.log(`Downloaded ${bill.account} ${bill.dateText}${fallbackText}: ${filePath}`);
     }
   } finally {
-    await context.close();
     await browser.close();
   }
 }

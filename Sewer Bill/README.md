@@ -1,5 +1,8 @@
 # NEORSD sewer bill downloader
 
+Additional portal logins use matching numeric suffixes such as
+`NEORSD_USERNAME_2` and `NEORSD_PASSWORD_2`.
+
 Downloads current NEORSD bill PDFs from the Kubra portal and files them into month folders.
 
 ## Setup

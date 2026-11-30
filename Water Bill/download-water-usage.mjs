@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { enhanceWaterReport } from './water-report-ui.mjs';
 import { chromium } from 'playwright';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -61,6 +62,22 @@ function requireEnv(name) {
   const value = process.env[name];
   if (!value) throw new Error(`Missing ${name}. Create .env from .env.example first.`);
   return value;
+}
+
+function credentialSets() {
+  const credentials = [];
+  for (let index = 1; index <= 20; index += 1) {
+    const suffix = index === 1 ? '' : `_${index}`;
+    const username = process.env[`CLEVELANDWATER_USERNAME${suffix}`];
+    const password = process.env[`CLEVELANDWATER_PASSWORD${suffix}`];
+    if (!username && !password) continue;
+    if (!username || !password) {
+      throw new Error(`CLEVELANDWATER_USERNAME${suffix} and CLEVELANDWATER_PASSWORD${suffix} must both be set.`);
+    }
+    credentials.push({ username, password });
+  }
+  if (credentials.length === 0) requireEnv('CLEVELANDWATER_USERNAME');
+  return credentials;
 }
 
 function formatPortalDate(date) {
@@ -810,7 +827,7 @@ async function writeHtmlReport(rows, hourlyRows, outputPath, unit, days, hourlyD
 
   const resolvedPath = path.resolve(outputPath);
   await fs.mkdir(path.dirname(resolvedPath), { recursive: true });
-  await fs.writeFile(resolvedPath, html);
+  await fs.writeFile(resolvedPath, await enhanceWaterReport(html));
   return resolvedPath;
 }
 
@@ -875,34 +892,41 @@ async function writeMarkdownSummary(rows, hourlyRows, outputPath, unit, days, ho
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const username = requireEnv('CLEVELANDWATER_USERNAME');
-  const password = requireEnv('CLEVELANDWATER_PASSWORD');
+  const credentials = credentialSets();
 
   const browser = await chromium.launch({ headless: args.headless });
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  const rows = [];
+  const hourlyRows = [];
+  let matchedAccount = false;
 
   try {
-    await loginToClevelandWater(page, username, password);
-    const accounts = (await usagePageAccounts(page))
-      .filter((account) => !args.account || account === args.account);
+    for (const credential of credentials) {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      try {
+        await loginToClevelandWater(page, credential.username, credential.password);
+        const accounts = (await usagePageAccounts(page))
+          .filter((account) => !args.account || account === args.account);
+        if (args.account && accounts.length > 0) matchedAccount = true;
 
-    if (args.account && accounts.length === 0) {
-      throw new Error(`Account ${args.account} was not found on the Water Usage page.`);
+        for (const account of accounts) {
+          const meters = await accountMeters(context, account);
+          for (const meter of meters) {
+            const readings = await usageReadings(context, account, meter.premiseId, args.days);
+            rows.push(...dailyUsageRows(account, meter, readings, args.unit, args.days));
+            if (args.hourlyDays > 0) {
+              const hourly = await hourlyReadings(context, account, meter.premiseId, args.hourlyDays);
+              hourlyRows.push(...hourlyUsageRows(account, meter, hourly, args.unit, args.hourlyDays));
+            }
+          }
+        }
+      } finally {
+        await context.close();
+      }
     }
 
-    const rows = [];
-    const hourlyRows = [];
-    for (const account of accounts) {
-      const meters = await accountMeters(context, account);
-      for (const meter of meters) {
-        const readings = await usageReadings(context, account, meter.premiseId, args.days);
-        rows.push(...dailyUsageRows(account, meter, readings, args.unit, args.days));
-        if (args.hourlyDays > 0) {
-          const hourly = await hourlyReadings(context, account, meter.premiseId, args.hourlyDays);
-          hourlyRows.push(...hourlyUsageRows(account, meter, hourly, args.unit, args.hourlyDays));
-        }
-      }
+    if (args.account && !matchedAccount) {
+      throw new Error(`Account ${args.account} was not found on the Water Usage page.`);
     }
 
     printRows(rows, args.unit);
@@ -936,7 +960,6 @@ async function main() {
       console.log(`Saved Markdown summary: ${filePath}`);
     }
   } finally {
-    await context.close();
     await browser.close();
   }
 }

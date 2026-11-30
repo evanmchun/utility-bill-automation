@@ -42,7 +42,7 @@ Change the number of days, filter to one account, or save CSV output:
 
 ```powershell
 node .\download-water-usage.mjs --days 10
-node .\download-water-usage.mjs --account 8513827190
+node .\download-water-usage.mjs --account 0123456789
 node .\download-water-usage.mjs --output .\water-usage.csv
 node .\download-water-usage.mjs --days 30 --hourly-days 3 --html .\water-usage-report.html
 node .\download-water-usage.mjs --days 30 --hourly-days 3 --summary .\water-usage-summary.md
@@ -74,6 +74,7 @@ The repository workflow at `.github/workflows/water-usage-monitor.yml` runs the 
 
 - `CLEVELANDWATER_USERNAME`
 - `CLEVELANDWATER_PASSWORD`
+- `CLEVELANDWATER_USERNAME_2` and `CLEVELANDWATER_PASSWORD_2` for a second login
 - `ALERT_EMAIL_FROM`
 - `ALERT_EMAIL_TO`
 - `GMAIL_APP_PASSWORD`
@@ -87,6 +88,8 @@ Each successful GitHub Actions run also writes a private online run summary cont
 ## Files
 
 - `.env` stores the local Cleveland Water username and password.
+- Additional portal logins use matching numeric suffixes such as
+  `CLEVELANDWATER_USERNAME_2` and `CLEVELANDWATER_PASSWORD_2`.
 - `YYYY-MM\*.pdf` folders contain the downloaded bills.
 - `.env` and `node_modules` are ignored by Git.
 - `.water-usage-alert-state.json` records alerts already delivered and is ignored by Git.
