@@ -929,6 +929,22 @@ async function main() {
       throw new Error(`Account ${args.account} was not found on the Water Usage page.`);
     }
 
+    // An account can be reached from more than one login (or its meter listed twice), which would
+    // count every reading twice. Keep one copy of each account/meter/reading time.
+    for (const list of [rows, hourlyRows]) {
+      const seen = new Set();
+      const unique = list.filter((row) => {
+        const key = `${row.account}|${row.meter}|${row.rawDate}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (unique.length !== list.length) {
+        console.log(`Removed ${list.length - unique.length} duplicate ${list === rows ? 'daily' : 'hourly'} readings.`);
+        list.splice(0, list.length, ...unique);
+      }
+    }
+
     printRows(rows, args.unit);
     printAnalysis(rows, args.unit);
 

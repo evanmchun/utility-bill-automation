@@ -432,16 +432,18 @@ async function main() {
     };
     const water = owed(waterBill, 'Water');
     const sewer = owed(sewerBill, 'Sewer');
+    // Notes (payments subtracted, plan balance, credit) show only in the dry-run summary; the email lists just the amounts.
     const usageNote = (item) => item.note;
     const total = formatAmount(water.cents + sewer.cents);
     // Zelle-only properties are paid to the business by Zelle, so the portal payment links are left out.
     const zelleOnly = zelleOnlyProperties.has(property.toUpperCase());
     const isCredit = total.startsWith('(') || total === '$0.00';
-    const paidUp = total === '$0.00' && [water, sewer].some((item) => item.note.includes('paid in full'));
+    // The email shows only amounts, never which payments were already made. With nothing owed,
+    // it just attaches the bills.
     const intro = [
       `Attached are the current water and sewer bills for ${property}.`,
-      paidUp
-        ? 'Both bills have already been paid, so nothing is owed right now.'
+      total === '$0.00'
+        ? ''
         : zelleOnly
           ? isCredit ? '' : 'Please pay the total by Zelle using the info below.'
           : 'Below are the links to the payment pages.'
@@ -452,10 +454,10 @@ async function main() {
       html: [
         '<p>Hi Crystal,</p>',
         `<p>${escapeHtml(intro)}</p>`,
-        `<p>Water: <strong>${escapeHtml(water.amount)}</strong>${escapeHtml(usageNote(water))}<br>`,
+        `<p>Water: <strong>${escapeHtml(water.amount)}</strong><br>`,
         `Account #: ${unlinkableNumber(accounts.water)}`,
         zelleOnly ? '</p>' : `<br><a href="${waterPaymentUrl}">${waterPaymentUrl}</a></p>`,
-        `<p>Sewer: <strong>${escapeHtml(sewer.amount)}</strong>${escapeHtml(usageNote(sewer))}<br>`,
+        `<p>Sewer: <strong>${escapeHtml(sewer.amount)}</strong><br>`,
         `Account #: ${unlinkableNumber(accounts.sewer)}`,
         zelleOnly ? '</p>' : `<br><a href="${sewerPaymentUrl}">${sewerPaymentUrl}</a></p>`,
         `<p>Total: <strong>${escapeHtml(total)}</strong></p>`,
@@ -467,11 +469,11 @@ async function main() {
         '',
         intro,
         '',
-        `Water: ${water.amount}${usageNote(water)}`,
+        `Water: ${water.amount}`,
         `Account #: ${accounts.water}`,
         ...(zelleOnly ? [] : [waterPaymentUrl]),
         '',
-        `Sewer: ${sewer.amount}${usageNote(sewer)}`,
+        `Sewer: ${sewer.amount}`,
         `Account #: ${accounts.sewer}`,
         ...(zelleOnly ? [] : [sewerPaymentUrl]),
         '',
