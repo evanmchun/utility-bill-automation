@@ -331,12 +331,15 @@ async function main() {
   const gmailPassword = gmailAppPassword();
   const recipient = requireEnv('UTILITY_BILLS_RECIPIENT');
   const zelleUsername = requireEnv('ZELLE_USERNAME');
-  const zelleOnlyProperties = new Set(
-    (process.env.ZELLE_ONLY_PROPERTIES || '')
+  const propertyList = (name) => new Set(
+    (process.env[name] || '')
       .split(';')
       .map((item) => item.trim().toUpperCase())
       .filter(Boolean)
   );
+  const zelleOnlyProperties = propertyList('ZELLE_ONLY_PROPERTIES');
+  // Properties with no tenant (the owner pays those bills), so no draft is made for them.
+  const skipProperties = propertyList('SKIP_PROPERTIES');
 
   const root = process.cwd();
   const accountsByProperty = await loadUtilityAccounts(root);
@@ -363,6 +366,11 @@ async function main() {
   const sewerByProperty = new Map(sewerBills.map((bill) => [bill.property, bill]));
   const allProperties = [...new Set([...waterByProperty.keys(), ...sewerByProperty.keys()])]
     .filter((property) => !args.property || property.toLowerCase() === args.property.toLowerCase())
+    .filter((property) => {
+      if (!skipProperties.has(property.toUpperCase())) return true;
+      console.log(`Skipping ${property} (listed in SKIP_PROPERTIES; no tenant to bill).`);
+      return false;
+    })
     .sort();
   if (args.property && allProperties.length === 0) {
     throw new Error(`No downloaded bills were found for ${args.property} in ${args.month}.`);
