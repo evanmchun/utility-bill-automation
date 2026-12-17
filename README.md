@@ -2,6 +2,19 @@
 
 Runs the water and sewer bill downloaders together.
 
+## What to double-click
+
+| To... | Double-click |
+| --- | --- |
+| See the latest water and sewer payment history | `View Payment History.bat` |
+| Download this month's water and sewer bills | `Download All Utility Bills.bat` |
+| Create this month's Gmail drafts (download bills first) | `Create Gmail Drafts for Utility Bills.bat` |
+| See recent water usage | `Water Bill\view-water-usage.bat` |
+
+`View Payment History.bat` checks both portals for new payments, updates the spreadsheets in
+`Check_payments\`, and opens the payment history page. If a portal can't be reached, it still opens
+the page with the last saved data and shows a warning.
+
 ## Run both for the current month
 
 Double-click:

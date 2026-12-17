@@ -20,7 +20,8 @@ const MONTHS = {
 
 function parseArgs(argv) {
   const args = {
-    month: new Date().toISOString().slice(0, 7),
+    // Local time, matching create-gmail-drafts.mjs (UTC rolls to next month hours early on the last day).
+    month: `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`,
     all: false,
     debug: false,
     outputDir: process.env.OUTPUT_DIR || '.',

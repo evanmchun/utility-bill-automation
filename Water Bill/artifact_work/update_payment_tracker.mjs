@@ -129,13 +129,34 @@ async function dashboardPayments(page, addresses) {
   }).filter(Boolean);
 }
 
+// The dashboard lists each account with "Current Balance:$97.17" (or "($528.62)" for a credit). Unlike the
+// bill amount, this goes down when a payment posts.
+async function dashboardBalances(page) {
+  const lines = (await page.locator('body').innerText())
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const balances = new Map();
+  let account = null;
+  for (const line of lines) {
+    const accountMatch = line.match(/^Account Number:\s*(\d{10})$/);
+    if (accountMatch) account = accountMatch[1];
+    const balanceMatch = line.match(/^Current Balance:\s*(\()?\$([\d,]+\.\d{2})\)?$/);
+    if (balanceMatch && account && !balances.has(account)) {
+      balances.set(account, (balanceMatch[1] ? -1 : 1) * money(balanceMatch[2]));
+    }
+  }
+  return balances;
+}
+
 async function dashboardCurrentBills(page, addresses) {
+  const balances = await dashboardBalances(page);
   const links = await page.locator('a').evaluateAll((items) => items.map((link) =>
     (link.textContent || '').replace(/\s+/g, ' ').trim()
-  ).filter((text) => /Bill\d{10}\$/.test(text)));
+  ).filter((text) => /Bill\d{10}\(?\$/.test(text)));
   const latestByAccount = new Map();
   for (const text of links) {
-    const match = text.match(/^([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})Bill(\d{10})\$([\d,.]+)/);
+    const match = text.match(/^([A-Z][a-z]{2}\s+\d{1,2},\s+\d{4})Bill(\d{10})(\()?\$([\d,.]+)/);
     if (!match) continue;
     const account = match[2];
     const dueDate = monthDateToIso(match[1]);
@@ -144,8 +165,9 @@ async function dashboardCurrentBills(page, addresses) {
       latestByAccount.set(account, {
         address: addresses.get(account) || account,
         account,
-        billAmount: money(match[3]),
-        currentBalance: money(match[3]),
+        // A credit is shown as ($528.62); store it as a negative amount.
+        billAmount: (match[3] ? -1 : 1) * money(match[4]),
+        currentBalance: balances.has(account) ? balances.get(account) : (match[3] ? -1 : 1) * money(match[4]),
         dueDate
       });
     }
@@ -235,5 +257,6 @@ async function main() {
 
 main().catch((error) => {
   console.error(`Update failed: ${error.message}`);
+  if (process.env.DEBUG) console.error(error.stack);
   process.exitCode = 1;
 });
